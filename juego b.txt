@@ -1,0 +1,182 @@
+import os
+from typing import List, Dict
+from pydantic import BaseModel, Field
+from openai import OpenAI
+
+# ---------------------------------------------------------------------------
+# 1. DEFINICIÓN DE ESTRUCTURAS DE DATOS (Pydantic)
+# Esto obliga a la IA a devolver exactamente el formato que el juego requiere.
+# ---------------------------------------------------------------------------
+
+class Opcion(BaseModel):
+    id: str = Field(description="Identificador único de la opción (ej. A, B, C)")
+    texto: str = Field(description="Descripción corta de lo que hará el jugador")
+
+class EstadoVariables(BaseModel):
+    moral: int = Field(description="Nivel de moral (0 a 100)")
+    recursos: int = Field(description="Nivel de recursos, alimentos o suministros (0 a 100)")
+    defensa: int = Field(description="Nivel de defensa o infraestructura (0 a 100)")
+    poblacion: int = Field(description="Nivel de estabilidad de la población o civiles (0 a 100)")
+
+class EstadoTurno(BaseModel):
+    narrativa: str = Field(description="La narración de lo que ocurre en este turno basada en las decisiones previas")
+    variables_actualizadas: EstadoVariables = Field(description="Los nuevos valores numéricos tras la última acción")
+    opciones_disponibles: List[Opcion] = Field(description="De 2 a 4 opciones para que el jugador elija")
+    prompt_imagen: str = Field(description="Un prompt de imagen muy detallado y consistente para IA generadora de imágenes que describa la escena")
+
+
+# ---------------------------------------------------------------------------
+# 2. MOTOR DE JUEGO
+# ---------------------------------------------------------------------------
+
+class MotorJuego:
+    def __init__(self, escenario_nombre: str, contexto_escenario: str, estilo_visual: str):
+        # Asegúrate de configurar la clave de API (puedes pasarla aquí si prefieres)
+        self.client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
+        
+        self.escenario_nombre = escenario_nombre
+        self.contexto_escenario = contexto_escenario
+        self.estilo_visual = estilo_visual
+        
+        # Estado inicial del juego
+        self.historial_acciones = []
+        self.estado_actual = EstadoVariables(moral=70, recursos=70, defensa=50, poblacion=80)
+        self.turno_actual = 1
+
+    def simular_imagen(self, prompt: str):
+        """
+        Simula la visualización de la imagen. En un juego real, aquí llamarías a la API 
+        de DALL-E o buscarías la imagen en una base de datos.
+        """
+        print("\n" + "="*50)
+        print("🖼️ PROMPT PARA GENERAR TU IMAGEN (puedes pegarlo en DALL-E / Midjourney):")
+        print(f"Estilo base: {self.estilo_visual}")
+        print(f"Prompt detallado: {prompt}")
+        print("="*50 + "\n")
+
+    def avanzar_turno(self, accion_jugador: str) -> EstadoTurno:
+        """
+        Envía el historial, el estado actual y la nueva acción a la IA para recibir el siguiente turno estructurado.
+        """
+        # Guardamos la acción
+        self.historial_acciones.append(f"Turno {self.turno_actual}: El jugador decidió -> {accion_jugador}")
+        
+        # Construimos el prompt de sistema
+        prompt_sistema = f"""
+        Eres el motor de un videojuego de decisiones complejas llamado '{self.escenario_nombre}'.
+        El contexto del juego es el siguiente: {self.contexto_escenario}
+        Estilo visual obligatorio para los prompts de imagen: {self.estilo_visual}
+        
+        El jugador está en el Turno {self.turno_actual + 1}.
+        Tu tarea es simular las consecuencias lógicas de la última acción del jugador basándote en la historia reciente.
+        
+        Debes actualizar las variables del juego de manera realista. No hagas cambios extremos a menos que la acción sea catastrófica o brillante.
+        Genera entre 2 y 4 nuevas opciones de decisión lógica (una de ellas debe abrir un nuevo dilema).
+        Genera un prompt de imagen detallado de la escena en el formato especificado.
+        """
+
+        prompt_usuario = f"""
+        Historial de juego anterior:
+        {chr(10).join(self.historial_acciones)}
+        
+        Variables antes de esta acción:
+        - Moral: {self.estado_actual.moral}
+        - Recursos: {self.estado_actual.recursos}
+        - Defensa: {self.estado_actual.defensa}
+        - Población: {self.estado_actual.poblacion}
+        
+        Última acción tomada por el jugador: "{accion_jugador}"
+        
+        Simula el nuevo turno.
+        """
+
+        # Llamada utilizando Structured Outputs de OpenAI (disponible en gpt-4o y gpt-4o-mini)
+        completion = self.client.beta.chat.completions.parse(
+            model="gpt-4o-mini",  # Puedes cambiar a "gpt-4o" para mayor capacidad analítica
+            messages=[
+                {"role": "system", "content": prompt_sistema},
+                {"role": "user", "content": prompt_usuario}
+            ],
+            response_format=EstadoTurno, # Forzamos a la IA a validar con la clase Pydantic
+        )
+
+        nuevo_turno: EstadoTurno = completion.choices[0].message.parsed
+        
+        # Actualizamos el estado interno del juego
+        self.estado_actual = nuevo_turno.variables_actualizadas
+        self.turno_actual += 1
+        
+        return nuevo_turno
+
+
+# ---------------------------------------------------------------------------
+# 3. BUCLE PRINCIPAL DE PRUEBA (Por Consola)
+# ---------------------------------------------------------------------------
+
+if __name__ == "__main__":
+    # Configuración de un escenario de ejemplo (El Último Bastión)
+    escenario = {
+        "nombre": "El Último Bastión",
+        "contexto": "Una fortaleza medieval rodeada por un ejército invasor. Hay comida para 15 días. La población está asustada.",
+        "estilo": "Dark fantasy oil painting, gloomy atmospheric lighting, realistic, muted colors"
+    }
+    
+    # Validamos que exista la API Key
+    if not os.environ.get("OPENAI_API_KEY"):
+        print("Error: Por favor, configura la variable de entorno 'OPENAI_API_KEY' antes de ejecutar el juego.")
+        exit(1)
+        
+    motor = MotorJuego(escenario["nombre"], escenario["contexto"], escenario["estilo"])
+    
+    # Turno inicial generado manualmente para arrancar
+    narrativa_inicial = "El cuerno de guerra ha sonado. El ejército invasor se despliega en el horizonte. Estás en la torre principal observando las murallas. Tus comandantes esperan tus primeras directivas."
+    opciones = [
+        Opcion(id="A", texto="Inspeccionar personalmente los almacenes de comida y agua."),
+        Opcion(id="B", texto="Enviar exploradores antes de que cierren el cerco."),
+        Opcion(id="C", texto="Reunir a la población en la plaza para dar un discurso de aliento.")
+    ]
+    prompt_img = "A king in chainmail looking from a dark castle tower at a massive medieval army camp in the horizon, dark fantasy oil painting style."
+    
+    # Bucle del juego
+    while True:
+        # Mostrar estado
+        print("\n" + "="*80)
+        print(f"📊 TURNO {motor.turno_actual} - ESTADO DEL REINO:")
+        print(f"   [Moral: {motor.estado_actual.moral}/100]  [Recursos: {motor.estado_actual.recursos}/100]  [Defensas: {motor.estado_actual.defensa}/100]  [Población: {motor.estado_actual.poblacion}/100]")
+        print("="*80)
+        print(f"\n{narrativa_inicial}")
+        
+        # Mostrar Prompt de Imagen
+        motor.simular_imagen(prompt_img)
+        
+        # Mostrar opciones
+        print("¿Qué decides hacer?")
+        for op in opciones:
+            print(f"  [{op.id}] {op.texto}")
+        print("  [O escribe libremente cualquier otra acción que desees tomar]")
+        
+        # Leer respuesta del jugador
+        eleccion = input("\nTu decisión > ").strip()
+        if eleccion.lower() in ['salir', 'exit', 'quit']:
+            print("Guardando partida... ¡Gracias por jugar!")
+            break
+            
+        # Buscar si el usuario eligió una opción sugerida por letra
+        accion_final = eleccion
+        for op in opciones:
+            if eleccion.upper() == op.id:
+                accion_final = op.texto
+                break
+        
+        # Avanzar el turno mediante el modelo de IA
+        print("\n⏳ Simulando consecuencias...")
+        try:
+            resultado_turno = motor.avanzar_turno(accion_final)
+            
+            # Actualizar variables locales para la siguiente iteración
+            narrativa_inicial = resultado_turno.narrativa
+            opciones = resultado_turno.opciones_disponibles
+            prompt_img = resultado_turno.prompt_imagen
+        except Exception as e:
+            print(f"\nOcurrió un error en la simulación: {e}")
+            break
